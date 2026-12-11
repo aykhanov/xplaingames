@@ -18,7 +18,7 @@ concurrency:
 jobs:
   relay:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
     steps:
       - name: Забрать отзывы и отправить в Телеграм
         env:
@@ -34,9 +34,22 @@ jobs:
             process.exit(0)
           }
           const headers = { 'x-relay-key': RELAY_KEY }
-          const pull = await fetch(`${API}/api/health?feedback=pull`, { headers })
+          // Облачная функция после простоя иногда отвечает 502/504 — пробуем ещё раз через минуту, всего до 3 раз.
+          async function retry(url, opts) {
+            for (let i = 1; ; i++) {
+              const r = await fetch(url, opts).catch((e) => ({ ok: false, status: 0, err: e }))
+              if (r.ok || (r.status && r.status < 500) || i >= 3) return r
+              console.log(`Сервер ответил ${r.status || 'нет ответа'}, попытка ${i} из 3 — жду минуту.`)
+              await new Promise((ok) => setTimeout(ok, 60_000))
+            }
+          }
+          const pull = await retry(`${API}/api/health?feedback=pull`, { headers })
           if (!pull.ok) {
-            console.log(`Сервер игры ответил ${pull.status} — проверьте FEEDBACK_RELAY_KEY в GitHub и в функции room-api.`)
+            console.log(
+              pull.status === 403
+                ? 'Сервер игры ответил 403 — проверьте FEEDBACK_RELAY_KEY в GitHub и в функции room-api.'
+                : `Сервер игры ответил ${pull.status || 'нет ответа'} три раза подряд — попробую при следующем запуске.`,
+            )
             process.exit(1)
           }
           const { items = [] } = await pull.json()
@@ -55,7 +68,7 @@ jobs:
             }
           }
           if (done.length) {
-            const ack = await fetch(`${API}/api/health?feedback=ack&ids=${encodeURIComponent(done.join(','))}`, { headers })
+            const ack = await retry(`${API}/api/health?feedback=ack&ids=${encodeURIComponent(done.join(','))}`, { headers })
             console.log(`Отметил доставленные: ${ack.status}`)
           }
           console.log(`Отправлено ${done.length} из ${items.length}.`)
